@@ -1,3 +1,6 @@
 *.exe
 *.o
 /simulator
+/server
+/device
+readings.csv

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Irrigation</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f5f5f5, #101010);
+    --card: light-dark(#ffffff, #191919);
+    --text: light-dark(#191919, #efefef);
+    --muted: light-dark(#666666, #9c9c9c);
+    --line: light-dark(#e2e2e2, #333333);
+    --series: light-dark(#257de0, #338ced);
+    --band: light-dark(#e6f0fc, #1b2c40);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px; background: var(--page); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 860px; margin: auto; display: grid; gap: 16px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
+  .value { font-size: 28px; font-weight: 600; }
+  #alert { border: 2px solid #dc3c3d; }
+  .plot { position: relative; margin-top: 12px; }
+  svg { display: block; width: 100%; height: 260px; }
+  svg text { fill: var(--muted); font-size: 12px; }
+  #tip { position: absolute; top: 0; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 13px; white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Smart Irrigation</h1>
+    <div class="muted" id="connection" role="status">Đang kết nối…</div>
+  </header>
+  <div class="card" id="alert" role="alert" hidden>
+    <strong>⚠ Sự cố: máy bơm đã bị khóa.</strong>
+    <div>Kiểm tra bình nước, máy bơm và cảm biến, rồi khởi động lại thiết bị.</div>
+  </div>
+  <section class="tiles">
+    <div class="card"><div class="muted">Độ ẩm đất</div><div class="value" id="moisture">–</div></div>
+    <div class="card"><div class="muted">Máy bơm</div><div class="value" id="pump">–</div></div>
+    <div class="card"><div class="muted">Trạng thái</div><div class="value" id="state">–</div></div>
+  </section>
+  <section class="card">
+    <h2>Độ ẩm đất (%)</h2>
+    <div class="muted">300 lần đo gần nhất. Vùng tô nền là lúc máy bơm chạy.</div>
+    <div class="plot" id="plot"><svg id="chart" role="img" aria-label="Biểu đồ độ ẩm đất theo thời gian"></svg><div id="tip" hidden></div></div>
+  </section>
+  <details class="card">
+    <summary>Bảng số liệu gần nhất</summary>
+    <table><thead><tr><th>Giờ</th><th>Độ ẩm</th><th>Cảm biến</th><th>Trạng thái</th></tr></thead><tbody id="rows"></tbody></table>
+  </details>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const STATES = { IDLE: 'Đang chờ', WATERING: 'Đang tưới', FAULT: 'Sự cố' };
+const OFFLINE_MS = 5000;
+const HEIGHT = 260, LEFT = 34, RIGHT = 74, TOP = 8, BOTTOM = 24;
+const clock = (ms) => new Date(ms).toLocaleTimeString('vi-VN');
+let data = null, pointerX = null;
+
+function add(parent, tag, attributes, text) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
+  if (text !== undefined) el.textContent = text;
+  parent.append(el);
+  return el;
+}
+
+function draw() {
+  const svg = $('chart');
+  svg.replaceChildren();
+  $('tip').hidden = true;
+  if (!data?.readings.length) return;
+
+  const list = data.readings;
+  const width = $('plot').clientWidth, right = width - RIGHT;
+  const from = list[0].time, span = Math.max(1, list.at(-1).time - from);
+  const x = (t) => LEFT + ((t - from) / span) * (right - LEFT);
+  const y = (m) => TOP + (1 - m / 100) * (HEIGHT - TOP - BOTTOM);
+
+  // Break the line and the shading where the device was offline.
+  const joined = (i) => i > 0 && list[i].time - list[i - 1].time < OFFLINE_MS;
+  for (let i = 1; i < list.length; i++) {
+    if (joined(i) && list[i - 1].state === 'WATERING')
+      add(svg, 'rect', { x: x(list[i - 1].time), y: TOP, width: x(list[i].time) - x(list[i - 1].time) + 0.5, height: y(0) - TOP, fill: 'var(--band)' });
+  }
+  for (const m of [0, 50, 100]) {
+    add(svg, 'line', { x1: LEFT, x2: right, y1: y(m), y2: y(m), stroke: 'var(--line)' });
+    add(svg, 'text', { x: LEFT - 8, y: y(m) + 4, 'text-anchor': 'end' }, m);
+  }
+  for (const [m, label] of [[data.startBelow, 'Bật bơm'], [data.stopAt, 'Tắt bơm']]) {
+    add(svg, 'line', { x1: LEFT, x2: right, y1: y(m), y2: y(m), stroke: 'var(--muted)', 'stroke-dasharray': '4 4' });
+    add(svg, 'text', { x: right + 8, y: y(m) + 4 }, `${label} ${m}`);
+  }
+  add(svg, 'text', { x: LEFT, y: HEIGHT - 4 }, clock(from));
+  add(svg, 'text', { x: right, y: HEIGHT - 4, 'text-anchor': 'end' }, clock(list.at(-1).time));
+  const path = list.map((r, i) => `${joined(i) ? 'L' : 'M'}${x(r.time)} ${y(r.moisture)}`).join('');
+  add(svg, 'path', { d: path, fill: 'none', stroke: 'var(--series)', 'stroke-width': 2, 'stroke-linejoin': 'round' });
+
+  if (pointerX === null) return;
+  const near = list.reduce((a, b) => Math.abs(x(b.time) - pointerX) < Math.abs(x(a.time) - pointerX) ? b : a);
+  add(svg, 'line', { x1: x(near.time), x2: x(near.time), y1: TOP, y2: y(0), stroke: 'var(--muted)' });
+  add(svg, 'circle', { cx: x(near.time), cy: y(near.moisture), r: 5, fill: 'var(--series)', stroke: 'var(--card)', 'stroke-width': 2 });
+  const tip = $('tip');
+  tip.textContent = `${near.moisture}% · ${STATES[near.state]} · ${clock(near.time)}`;
+  tip.hidden = false;
+  tip.style.left = `${Math.min(x(near.time) + 10, width - tip.offsetWidth)}px`;
+}
+
+function show() {
+  const last = data.readings.at(-1);
+  const online = last && data.now - last.time < OFFLINE_MS;
+  $('connection').textContent = !last ? 'Chưa có dữ liệu. Hãy chạy thiết bị ảo.'
+    : online ? '● Thiết bị đang kết nối'
+    : `○ Thiết bị mất kết nối, lần cuối lúc ${clock(last.time)}`;
+  if (last) {
+    $('moisture').textContent = `${last.moisture}%`;
+    $('pump').textContent = !online ? 'Không rõ' : last.state === 'WATERING' ? 'Đang bật' : 'Đang tắt';
+    $('state').textContent = online ? STATES[last.state] : 'Mất kết nối';
+    $('rows').replaceChildren(...data.readings.slice(-10).reverse().map((r) => {
+      const row = document.createElement('tr');
+      for (const value of [clock(r.time), `${r.moisture}%`, r.raw, STATES[r.state]]) row.insertCell().textContent = value;
+      return row;
+    }));
+  }
+  $('alert').hidden = last?.state !== 'FAULT';
+  draw();
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/readings', { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) throw new Error(res.status);
+    data = await res.json();
+    show();
+  } catch {
+    $('connection').textContent = '○ Không kết nối được server. Số liệu bên dưới có thể đã cũ.';
+  }
+  setTimeout(refresh, 1000);
+}
+
+$('plot').addEventListener('pointermove', (e) => { pointerX = e.clientX - $('plot').getBoundingClientRect().left; draw(); });
+$('plot').addEventListener('pointerleave', () => { pointerX = null; draw(); });
+addEventListener('resize', draw);
+refresh();
+</script>
+</body>
+</html>
